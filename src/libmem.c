@@ -207,6 +207,9 @@ int liballoc(struct pcb_t *proc, addr_t size, uint32_t reg_index)
   }
 #ifdef IODUMP
   /* TODO dump IO content (if needed) */
+  printf("===== [LIBALLOC] PID=%d | Reg=%u | Size=%lu | VA=[0x%016lx - 0x%016lx] =====\n",
+         proc->pid, reg_index, (unsigned long)size,
+         (unsigned long)addr, (unsigned long)(addr + size));
 #ifdef PAGETBL_DUMP
   print_pgtbl(proc, 0, -1); // print max TBL
 #endif
@@ -232,6 +235,7 @@ int libfree(struct pcb_t *proc, uint32_t reg_index)
   }
 
   int val;
+  addr_t start_addr = rgnode->rg_start;
   addr_t size = rgnode->rg_end - rgnode->rg_start;
   val = __free(proc, rgnode->vmaid, reg_index);
   if (val == -1)
@@ -242,6 +246,9 @@ int libfree(struct pcb_t *proc, uint32_t reg_index)
 // printf("%s:%d\n",__func__,__LINE__);
 #ifdef IODUMP
   /* TODO dump IO content (if needed) */
+  printf("===== [LIBFREE] PID=%d | Reg=%u | Size=%lu | Freed VA=[0x%016lx - 0x%016lx] =====\n",
+         proc->pid, reg_index, (unsigned long)size,
+         (unsigned long)start_addr, (unsigned long)(start_addr + size));
 #ifdef PAGETBL_DUMP
   print_pgtbl(proc, 0, -1); // print max TBL
 #endif
@@ -464,6 +471,21 @@ printf("%s:%d\n",__func__,__LINE__);
   *destination = data;
 #ifdef IODUMP
   /* TODO dump IO content (if needed) */
+  addr_t va = currg->rg_start + offset;
+  uint64_t pgn = va >> 12;
+  uint64_t off = va & 0xFFF;
+  uint64_t pte = pte_get_entry(proc->mm, pgn, proc);
+  uint32_t fpn = PAGING_FPN(pte);
+  addr_t pa = ((addr_t)fpn << 12) + off;
+
+  printf("===== [LIBREAD] PID=%d | Reg=%u | Offset=%lu | Val=%u =====\n",
+         proc->pid, source, (unsigned long)offset, *destination);
+  printf("  -> VA=0x%016lx [PGD:0x%03lx | P4D:0x%03lx | PUD:0x%03lx | PMD:0x%03lx | PT:0x%03lx | Off:0x%03lx]\n",
+         (unsigned long)va,
+         (va >> 48) & 0x1FF, (va >> 39) & 0x1FF, (va >> 30) & 0x1FF,
+         (va >> 21) & 0x1FF, (va >> 12) & 0x1FF, off);
+  printf("  -> PTE=0x%016lx | Present=%d | FPN=0x%x | PA=0x%lx\n",
+         (unsigned long)pte, PAGING_PAGE_PRESENT(pte) ? 1 : 0, fpn, (unsigned long)pa);
 #ifdef PAGETBL_DUMP
   print_pgtbl(proc, 0, -1); // print max TBL
 #endif
@@ -528,6 +550,21 @@ int libwrite(
   }
 #ifdef IODUMP
   /* TODO dump IO content (if needed) */
+  addr_t va = currg->rg_start + offset;
+  uint64_t pgn = va >> 12;
+  uint64_t off = va & 0xFFF;
+  uint64_t pte = pte_get_entry(proc->mm, pgn, proc);
+  uint32_t fpn = PAGING_FPN(pte);
+  addr_t pa = ((addr_t)fpn << 12) + off;
+
+  printf("===== [LIBWRITE] PID=%d | Reg=%u | Offset=%lu | Data=%u =====\n",
+         proc->pid, destination, (unsigned long)offset, data);
+  printf("  -> VA=0x%016lx [PGD:0x%03lx | P4D:0x%03lx | PUD:0x%03lx | PMD:0x%03lx | PT:0x%03lx | Off:0x%03lx]\n",
+         (unsigned long)va,
+         (va >> 48) & 0x1FF, (va >> 39) & 0x1FF, (va >> 30) & 0x1FF,
+         (va >> 21) & 0x1FF, (va >> 12) & 0x1FF, off);
+  printf("  -> PTE=0x%016lx | Present=%d | FPN=0x%x | PA=0x%lx\n",
+         (unsigned long)pte, PAGING_PAGE_PRESENT(pte) ? 1 : 0, fpn, (unsigned long)pa);
 #ifdef PAGETBL_DUMP
   print_pgtbl(proc, 0, -1); // print max TBL
 #endif
@@ -551,6 +588,13 @@ int libkmem_malloc(struct pcb_t * caller, uint32_t size, uint32_t reg_index)
   caller->regs[reg_index] = addr;
   printf("\tProcess %2d: kmalloc %u bytes successfully at address %lu (stored in reg %u)\n", 
         caller->pid, size, (unsigned long)addr, reg_index);
+
+#ifdef IODUMP
+  printf("===== [KMALLOC] PID=%d | Reg=%u | Size=%u | Kernel VA=[0x%016lx - 0x%016lx] =====\n",
+          caller->pid, reg_index, size,
+          (unsigned long)addr, (unsigned long)(addr + size));
+#endif
+
   pthread_mutex_unlock(&kmm_lock);
   return 0;
 }
@@ -696,6 +740,16 @@ int libkmem_copy_from_user(struct pcb_t *caller, uint32_t source, uint32_t desti
     __read_user_mem(caller, 0, u_src, offset + i, &data);
     __write_kernel_mem(caller, 0, k_dest, offset + i, data);
   }
+
+#ifdef IODUMP
+  struct vm_rg_struct *src_rg = get_symrg_byid(caller->mm, u_src);
+  struct vm_rg_struct *dst_rg = get_symrg_byid(caller->krnl->mm, k_dest);
+  printf("===== [COPY_FROM_USER] PID=%d | Size=%u | User VA=0x%016lx -> Kernel VA=0x%016lx =====\n",
+         caller->pid, size,
+         (unsigned long)((src_rg ? src_rg->rg_start : 0) + offset),
+         (unsigned long)((dst_rg ? dst_rg->rg_start : 0) + offset));
+#endif
+
   return 0;
 }
 
@@ -726,6 +780,16 @@ int libkmem_copy_to_user(struct pcb_t *caller, uint32_t source, uint32_t destina
       break;
     __write_user_mem(caller, 0, u_dest, offset + i, data);
   }
+
+#ifdef IODUMP
+  struct vm_rg_struct *src_rg = get_symrg_byid(caller->krnl->mm, k_src);
+  struct vm_rg_struct *dst_rg = get_symrg_byid(caller->mm, u_dest);
+  printf("===== [COPY_TO_USER] PID=%d | Size=%u | Kernel VA=0x%016lx -> User VA=0x%016lx =====\n",
+         caller->pid, size,
+         (unsigned long)((src_rg ? src_rg->rg_start : 0) + offset),
+         (unsigned long)((dst_rg ? dst_rg->rg_start : 0) + offset));
+#endif
+
   return 0;
 }
 
